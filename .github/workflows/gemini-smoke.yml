@@ -1,0 +1,55 @@
+name: Gemini Smoke Test
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+      - main
+      - gemini-smoke-test
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      PYTHONPATH: ${{ github.workspace }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: 3.11
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r sql-eval/requirements.txt
+
+      - name: Create smoke test sample and DB
+        run: |
+          python - <<'PY'
+          import json, sqlite3
+          sample = [{
+              "schema": "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER);",
+              "question": "List the names of users older than 20.",
+              "query": "SELECT name FROM users WHERE age > 20 ORDER BY name;",
+              "db_path": "/tmp/gemini_single_record_test.db",
+          }]
+          with open("/tmp/gemini_single_record_test.json", "w", encoding="utf-8") as f:
+              json.dump(sample, f)
+          conn = sqlite3.connect("/tmp/gemini_single_record_test.db")
+          conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER);")
+          conn.executemany("INSERT INTO users (name, age) VALUES (?, ?)", [("Alice", 30), ("Bob", 19), ("Carol", 25)])
+          conn.commit()
+          conn.close()
+          PY
+
+      - name: Run Gemini provider patch unit test
+        run: python -m pytest sql-eval/tests/test_gemini_provider_patch.py
+
+      - name: Run smoke test
+        run: python sql-eval/smoke_test.py --sample-file /tmp/gemini_single_record_test.json --num-questions 1 --models gemini-2.5-flash
